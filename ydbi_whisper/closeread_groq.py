@@ -4,13 +4,15 @@ import json
 import logging
 import math
 import sys
+import time
 import wave
 from array import array
 from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
+from http.client import RemoteDisconnected
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
@@ -162,7 +164,7 @@ def _request_with_pool(path, keys):
             conn.commit()
         attempted.add(name)
         try:
-            return _request(path, keys[name])
+            return _request_with_transport_retry(path, keys[name])
         except HTTPError as exc:
             if exc.code != 429:
                 raise RuntimeError(f"Groq transcription failed: HTTP {exc.code}") from exc
@@ -193,6 +195,22 @@ def _keys():
     if not keys:
         raise RuntimeError("No enabled Groq credentials in whisper_groq_account")
     return keys
+
+
+def _request_with_transport_retry(path, key):
+    for attempt in range(1, 4):
+        try:
+            return _request(path, key)
+        except HTTPError:
+            raise
+        except (URLError, RemoteDisconnected, ConnectionError, TimeoutError) as exc:
+            cause = exc.reason if isinstance(exc, URLError) else exc
+            if not isinstance(cause, (RemoteDisconnected, ConnectionError, TimeoutError)):
+                raise
+            if attempt == 3:
+                raise RuntimeError(f"Groq upload {path.name} failed after {attempt} attempts: {cause}") from exc
+            log.warning("Groq upload %s attempt %s failed: %s; retrying", path.name, attempt, cause)
+            time.sleep(2 ** (attempt - 1))
 
 
 def _request(path, key):
