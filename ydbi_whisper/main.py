@@ -406,15 +406,7 @@ def handle(row: dict) -> dict[str, Any]:
 
 
 def main() -> None:
-    import os
-
-    from .closeread_groq import SUB_STAGE
-
-    has_groq_key = any(
-        value.strip() for name, value in os.environ.items()
-        if name == "GROQ_API_KEY" or name.startswith("GROQ_API_KEY_")
-    )
-    run_polling_worker(handle, exclude_sub_stage=None if has_groq_key else SUB_STAGE)
+    run_polling_worker(handle)
 
 
 if __name__ == "__main__":

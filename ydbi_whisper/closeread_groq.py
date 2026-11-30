@@ -3,7 +3,6 @@
 import json
 import logging
 import math
-import os
 import sys
 import wave
 from array import array
@@ -184,10 +183,15 @@ def _request_with_pool(path, keys):
 
 
 def _keys():
-    keys = {name: value.strip() for name, value in os.environ.items()
-            if (name == "GROQ_API_KEY" or name.startswith("GROQ_API_KEY_")) and value.strip()}
+    with db.connect() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT name, api_key FROM whisper_groq_account "
+            "WHERE enabled=1 AND OCTET_LENGTH(api_key)>0"
+        )
+        keys = {name: key.decode("ascii") for name, key in cur.fetchall()}
     if not keys:
-        raise RuntimeError("CloseRead Groq requires GROQ_API_KEY or GROQ_API_KEY_*")
+        raise RuntimeError("No enabled Groq credentials in whisper_groq_account")
     return keys
 
 
@@ -244,6 +248,7 @@ def _quality(words, total, rate):
 
 def transcribe(task_id):
     keys = _keys()
+    log.info("CloseRead Groq task=%s starting with %s configured accounts", task_id, len(keys))
     with db.connect() as conn:
         cur = conn.cursor()
         cur.execute("SELECT audio_url FROM product_closeread WHERE task_id=%s", (task_id,))
@@ -263,6 +268,7 @@ def transcribe(task_id):
             pauses = _pause_ranges(audio)
             initial = _split(0, total, max_frames, rate, pauses)
             batches = _write_batches(audio, initial, directory, max_frames)
+            log.info("CloseRead Groq task=%s submitting %s initial audio shards", task_id, len(batches))
             first = _recognize(batches, keys, rate, repair=False)
             timeline = sorted((word for words in first.values() for word in words), key=lambda word: word[1])
             if not timeline:
