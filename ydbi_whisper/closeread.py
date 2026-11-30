@@ -1,6 +1,5 @@
 """Transcribe mixed-language CloseRead speech with native word timestamps."""
 
-import json
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -32,23 +31,11 @@ def _aligner():
 def transcribe(task_id):
     with db.connect() as conn:
         cur = conn.cursor()
-        cur.execute("SELECT audio_url, speech_blocks, generation FROM product_closeread_artifact WHERE task_id=%s", (task_id,))
-        audio_url, speech_blocks, generation = cur.fetchone()
+        cur.execute("SELECT audio_url, generation FROM product_closeread WHERE task_id=%s", (task_id,))
+        audio_url, generation = cur.fetchone()
         cur.execute("""SELECT body FROM product_closeread_script_part
                        WHERE task_id=%s ORDER BY paragraph_index,`index`""", (task_id,))
         script = "\n".join(body for (body,) in cur.fetchall())
-        if not script:
-            cur.execute("""SELECT body FROM product_closeread_reading
-                           WHERE task_id=%s ORDER BY `index`""", (task_id,))
-            script = "\n".join(body for (body,) in cur.fetchall())
-        if not script:
-            cur.execute("""SELECT body FROM product_closeread_reading_part
-                           WHERE task_id=%s AND generation=%s ORDER BY position""", (task_id, generation))
-            script = "\n".join(body for (body,) in cur.fetchall())
-        if not script:
-            speech = json.loads(speech_blocks or "null")
-            if isinstance(speech, dict) and speech.get("parts"):
-                script = "\n".join(part["text"] for part in speech["parts"])
     with TemporaryDirectory() as work:
         directory = Path(work)
         audio = storage.download(audio_url, directory / "speech")
@@ -83,14 +70,27 @@ def transcribe(task_id):
             database_segments.extend(recovered)
             database_segments.sort(key=lambda segment: segment["words"][0]["start"]
                                    if segment["words"] else duration)
-        output = directory / "words.json"
-        output.write_text(json.dumps({"duration": duration, "words": timeline, "gap_repairs": diagnostics}, ensure_ascii=False),
-                          encoding="utf-8")
-        words_url = storage.upload(output, f"{task_id}/closeread/words.json", "application/json")
-        db.save_word_timestamps(task_id, database_segments)
     with db.connect() as conn:
         cur = conn.cursor()
-        cur.execute("UPDATE product_closeread_artifact SET words_url=%s WHERE task_id=%s",
-                    (words_url, task_id))
+        cur.execute("SELECT generation FROM product_closeread WHERE task_id=%s FOR UPDATE", (task_id,))
+        if cur.fetchone() != (generation,):
+            return {}
+        db.save_word_timestamps(task_id, database_segments)
+        for table in ("asr_word", "asr_gap_repair"):
+            cur.execute(f"DELETE FROM product_closeread_{table} WHERE task_id=%s AND generation=%s",
+                        (task_id, generation))
+        cur.executemany("""INSERT INTO product_closeread_asr_word
+            (task_id,generation,position,word_text,start_time,end_time,timing_source)
+            VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+            [(task_id, generation, word["word_id"], word["text"], word["start"], word["end"],
+              word.get("timing_source")) for word in timeline])
+        if diagnostics:
+            cur.executemany("""INSERT INTO product_closeread_asr_gap_repair
+                (task_id,generation,position,round_number,start_time,end_time,recovered,remaining_characters,status)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                [(task_id, generation, index, report["round"], report["start"], report["end"],
+                  report["recovered"], report.get("remaining_characters"), report["status"])
+                 for index, report in enumerate(diagnostics, 1)])
+        cur.execute("UPDATE product_closeread SET audio_duration=%s WHERE task_id=%s", (duration, task_id))
         conn.commit()
     return {}
