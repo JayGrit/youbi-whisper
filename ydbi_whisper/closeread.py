@@ -69,28 +69,38 @@ def transcribe(task_id):
             database_segments.extend(recovered)
             database_segments.sort(key=lambda segment: segment["words"][0]["start"]
                                    if segment["words"] else duration)
+    return save_transcription(
+        task_id, audio_url, duration, timeline, database_segments,
+        engine="faster-whisper", model=whisper_asr.WHISPER_MODEL,
+        model_path=whisper_asr._model_name_or_path(), language=info.language or "und",
+    )
+
+
+def save_transcription(task_id, audio_url, duration, timeline, database_segments, *,
+                       engine, model, model_path, language):
     with db.connect() as conn:
         cur = conn.cursor()
-        cur.execute("SELECT id FROM product_closeread WHERE task_id=%s FOR UPDATE", (task_id,))
-        cur.fetchone()
-        db.save_word_timestamps(task_id, database_segments)
+        cur.execute("SELECT audio_url FROM product_closeread WHERE task_id=%s FOR UPDATE", (task_id,))
+        current = cur.fetchone()
+        if not current or current[0] != audio_url:
+            raise RuntimeError(f"CloseRead source audio changed during transcription: {task_id}")
         cur.execute("""DELETE w FROM whisper_aligned_word w JOIN whisper_run r ON r.id=w.run_id
                        WHERE r.task_id=%s AND r.sub_stage='closeread_transcription'""", (task_id,))
         cur.execute("""DELETE FROM whisper_run WHERE task_id=%s
                        AND sub_stage='closeread_transcription'""", (task_id,))
         cur.execute("""INSERT INTO whisper_run
             (task_id,sub_stage,language,input_audio_url,input_duration_ms,engine,model,model_path,status,finished_at)
-            VALUES (%s,'closeread_transcription',%s,%s,%s,'faster-whisper',%s,%s,'success',NOW())""",
-            (task_id, info.language or "und", audio_url, round(duration * 1000),
-             whisper_asr.WHISPER_MODEL, whisper_asr._model_name_or_path()))
+            VALUES (%s,'closeread_transcription',%s,%s,%s,%s,%s,%s,'success',NOW())""",
+            (task_id, language, audio_url, round(duration * 1000), engine, model, model_path))
         run_id = cur.lastrowid
         rows = []
-        for word in timeline:
+        for index, word in enumerate(timeline, 1):
             start, end = round(word["start"] * 1000), round(word["end"] * 1000)
-            rows.append((run_id, task_id, word["word_id"], word["text"], start, end, end - start))
+            rows.append((run_id, task_id, index, word["text"][:255], start, end, end - start))
         cur.executemany("""INSERT INTO whisper_aligned_word
             (run_id,task_id,global_word_index,text,start_time,end_time,duration_ms)
             VALUES (%s,%s,%s,%s,%s,%s,%s)""", rows)
+        db.replace_word_timestamps(cur, task_id, database_segments)
         cur.execute("UPDATE product_closeread SET audio_duration=%s WHERE task_id=%s", (duration, task_id))
         conn.commit()
     return {}

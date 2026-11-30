@@ -150,6 +150,10 @@ def handle(row: dict) -> dict[str, Any]:
     task_id = row["task_id"]
     sub_stage = str(row.get("sub_stage") or "main")
 
+    if sub_stage == "closeread_groq_transcription":
+        from .closeread_groq import transcribe
+        return transcribe(task_id)
+
     if sub_stage == "closeread_transcription":
         from .closeread import transcribe
         return transcribe(task_id)
@@ -402,7 +406,15 @@ def handle(row: dict) -> dict[str, Any]:
 
 
 def main() -> None:
-    run_polling_worker(handle)
+    import os
+
+    from .closeread_groq import SUB_STAGE
+
+    has_groq_key = any(
+        value.strip() for name, value in os.environ.items()
+        if name == "GROQ_API_KEY" or name.startswith("GROQ_API_KEY_")
+    )
+    run_polling_worker(handle, exclude_sub_stage=None if has_groq_key else SUB_STAGE)
 
 
 if __name__ == "__main__":

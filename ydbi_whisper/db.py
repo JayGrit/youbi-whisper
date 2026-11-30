@@ -532,29 +532,33 @@ def _word_timestamp_rows(task_id: str, segments: list[dict[str, Any]], run_id: i
     return rows
 
 
-def save_word_timestamps(task_id: str, segments: list[dict[str, Any]], run_id: int | None = None) -> int:
+def replace_word_timestamps(cur, task_id: str, segments: list[dict[str, Any]], run_id: int | None = None) -> int:
     rows = _word_timestamp_rows(task_id, segments, run_id)
-    with connect() as conn:
-        cur = conn.cursor()
-        cur.execute("DELETE FROM whisper_word_timestamp WHERE task_id = %s", (task_id,))
-        if rows:
-            cur.executemany(
-                """
-                INSERT INTO whisper_word_timestamp
-                  (task_id, segment_index, word_index, text, start_time, end_time,
-                   whisper_run_id, whisper_aligned_word_id)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                ON DUPLICATE KEY UPDATE
-                  text = VALUES(text),
-                  start_time = VALUES(start_time),
-                  end_time = VALUES(end_time),
-                  whisper_run_id = VALUES(whisper_run_id),
-                  whisper_aligned_word_id = VALUES(whisper_aligned_word_id)
-                """,
-                rows,
-            )
-        conn.commit()
+    cur.execute("DELETE FROM whisper_word_timestamp WHERE task_id = %s", (task_id,))
+    if rows:
+        cur.executemany(
+            """
+            INSERT INTO whisper_word_timestamp
+              (task_id, segment_index, word_index, text, start_time, end_time,
+               whisper_run_id, whisper_aligned_word_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE
+              text = VALUES(text),
+              start_time = VALUES(start_time),
+              end_time = VALUES(end_time),
+              whisper_run_id = VALUES(whisper_run_id),
+              whisper_aligned_word_id = VALUES(whisper_aligned_word_id)
+            """,
+            rows,
+        )
     return len(rows)
+
+
+def save_word_timestamps(task_id: str, segments: list[dict[str, Any]], run_id: int | None = None) -> int:
+    with connect() as conn:
+        count = replace_word_timestamps(conn.cursor(), task_id, segments, run_id)
+        conn.commit()
+    return count
 
 
 def save_asr_segments(
@@ -896,8 +900,17 @@ def demucs_operator_for(task_id: str) -> str | None:
         return str(operator).strip() if operator else None
 
 
-def find_ready(stage_name: str) -> dict[str, Any] | None:
+def _worker_stage_filter(sub_stage, exclude_sub_stage):
+    if sub_stage is not None:
+        return " AND s.sub_stage = %s", (sub_stage,)
+    if exclude_sub_stage is not None:
+        return " AND s.sub_stage <> %s", (exclude_sub_stage,)
+    return "", ()
+
+
+def find_ready(stage_name: str, *, sub_stage: str | None = None, exclude_sub_stage: str | None = None) -> dict[str, Any] | None:
     table = _service_table_for(stage_name)
+    stage_filter, parameters = _worker_stage_filter(sub_stage, exclude_sub_stage)
     with connect() as conn:
         cur = _dict_cursor(conn)
         cur.execute(
@@ -905,11 +918,11 @@ def find_ready(stage_name: str) -> dict[str, Any] | None:
             SELECT s.*
             FROM {table} s
             WHERE s.stage_name = %s
-              AND s.status = %s
+              AND s.status = %s{stage_filter}
             ORDER BY s.task_id ASC, s.sub_stage ASC
             LIMIT 1
             """,
-            (stage_name, READY),
+            (stage_name, READY, *parameters),
         )
         return task_info.merge_into(
             cur.fetchone(),
@@ -946,15 +959,17 @@ def mark_running(stage_name: str, task_id: str, sub_stage: str = "main") -> bool
         return stage_updated
 
 
-def recycle_stale_running(stage_name: str) -> int:
+def recycle_stale_running(stage_name: str, *, sub_stage: str | None = None,
+                          exclude_sub_stage: str | None = None) -> int:
     table = _service_table_for(stage_name)
     timeout_seconds = STAGE_RUNNING_TIMEOUT_SECONDS
     message = f"{stage_name} task timed out after {timeout_seconds}s; retrying"
+    stage_filter, parameters = _worker_stage_filter(sub_stage, exclude_sub_stage)
     with connect() as conn:
         cur = conn.cursor()
         cur.execute(
             f"""
-            UPDATE {table}
+            UPDATE {table} AS s
             SET status = %s,
                 started_at = NULL,
                 completed_at = NULL,
@@ -963,9 +978,9 @@ def recycle_stale_running(stage_name: str) -> int:
             WHERE stage_name = %s
               AND status = %s
               AND started_at IS NOT NULL
-              AND TIMESTAMPDIFF(SECOND, started_at, NOW()) > %s
+              AND TIMESTAMPDIFF(SECOND, started_at, NOW()) > %s{stage_filter}
             """,
-            (READY, message, stage_name, RUNNING, timeout_seconds),
+            (READY, message, stage_name, RUNNING, timeout_seconds, *parameters),
         )
         recycled = cur.rowcount
         conn.commit()

@@ -41,18 +41,20 @@ def _start_task_heartbeat(stage_name: str) -> threading.Event:
     return stop_event
 
 
-def run_polling_worker(handler: Handler) -> None:
+def run_polling_worker(handler: Handler, *, sub_stage: str | None = None,
+                       exclude_sub_stage: str | None = None) -> None:
     stage_name = SERVICE_NAME
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     configure_dependency_logging()
     log.info("语音识别服务已启动")
+    stage_filter = {"sub_stage": sub_stage, "exclude_sub_stage": exclude_sub_stage}
     while True:
         try:
             db.record_service_poll()
-            recycled = db.recycle_stale_running(stage_name)
+            recycled = db.recycle_stale_running(stage_name, **stage_filter)
             if recycled:
                 log.warning("已回收 %d 个超时任务", recycled)
-            row = db.find_ready(stage_name)
+            row = db.find_ready(stage_name, **stage_filter)
         except Exception as exc:
             if db.is_mysql_connection_error(exc):
                 log.warning("查询待处理任务失败：网络连接失败，%s 秒后重试", POLL_INTERVAL_SECONDS)
