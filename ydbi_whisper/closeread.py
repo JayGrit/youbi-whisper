@@ -31,8 +31,8 @@ def _aligner():
 def transcribe(task_id):
     with db.connect() as conn:
         cur = conn.cursor()
-        cur.execute("SELECT audio_url, generation FROM product_closeread WHERE task_id=%s", (task_id,))
-        audio_url, generation = cur.fetchone()
+        cur.execute("SELECT audio_url FROM product_closeread WHERE task_id=%s", (task_id,))
+        (audio_url,) = cur.fetchone()
         cur.execute("""SELECT body FROM product_closeread_script_part
                        WHERE task_id=%s ORDER BY paragraph_index,`index`""", (task_id,))
         script = "\n".join(body for (body,) in cur.fetchall())
@@ -72,23 +72,21 @@ def transcribe(task_id):
                                    if segment["words"] else duration)
     with db.connect() as conn:
         cur = conn.cursor()
-        cur.execute("SELECT generation FROM product_closeread WHERE task_id=%s FOR UPDATE", (task_id,))
-        if cur.fetchone() != (generation,):
-            return {}
+        cur.execute("SELECT id FROM product_closeread WHERE task_id=%s FOR UPDATE", (task_id,))
+        cur.fetchone()
         db.save_word_timestamps(task_id, database_segments)
         for table in ("asr_word", "asr_gap_repair"):
-            cur.execute(f"DELETE FROM product_closeread_{table} WHERE task_id=%s AND generation=%s",
-                        (task_id, generation))
+            cur.execute(f"DELETE FROM product_closeread_{table} WHERE task_id=%s", (task_id,))
         cur.executemany("""INSERT INTO product_closeread_asr_word
-            (task_id,generation,position,word_text,start_time,end_time,timing_source)
-            VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-            [(task_id, generation, word["word_id"], word["text"], word["start"], word["end"],
+            (task_id,position,word_text,start_time,end_time,timing_source)
+            VALUES (%s,%s,%s,%s,%s,%s)""",
+            [(task_id, word["word_id"], word["text"], word["start"], word["end"],
               word.get("timing_source")) for word in timeline])
         if diagnostics:
             cur.executemany("""INSERT INTO product_closeread_asr_gap_repair
-                (task_id,generation,position,round_number,start_time,end_time,recovered,remaining_characters,status)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                [(task_id, generation, index, report["round"], report["start"], report["end"],
+                (task_id,position,round_number,start_time,end_time,recovered,remaining_characters,status)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                [(task_id, index, report["round"], report["start"], report["end"],
                   report["recovered"], report.get("remaining_characters"), report["status"])
                  for index, report in enumerate(diagnostics, 1)])
         cur.execute("UPDATE product_closeread SET audio_duration=%s WHERE task_id=%s", (duration, task_id))
