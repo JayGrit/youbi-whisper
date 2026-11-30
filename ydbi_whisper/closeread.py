@@ -75,15 +75,15 @@ def transcribe(task_id):
         cur.execute("SELECT id FROM product_closeread WHERE task_id=%s FOR UPDATE", (task_id,))
         cur.fetchone()
         db.save_word_timestamps(task_id, database_segments)
-        for table in ("asr_word", "asr_gap_repair"):
-            cur.execute(f"DELETE FROM product_closeread_{table} WHERE task_id=%s", (task_id,))
-        cur.executemany("""INSERT INTO product_closeread_asr_word
+        for table in ("whisper_closeread_asr_word", "whisper_closeread_asr_gap_repair"):
+            cur.execute(f"DELETE FROM {table} WHERE task_id=%s", (task_id,))
+        cur.executemany("""INSERT INTO whisper_closeread_asr_word
             (task_id,position,word_text,start_time,end_time,timing_source)
             VALUES (%s,%s,%s,%s,%s,%s)""",
             [(task_id, word["word_id"], word["text"], word["start"], word["end"],
               word.get("timing_source")) for word in timeline])
         if diagnostics:
-            cur.executemany("""INSERT INTO product_closeread_asr_gap_repair
+            cur.executemany("""INSERT INTO whisper_closeread_asr_gap_repair
                 (task_id,position,round_number,start_time,end_time,recovered,remaining_characters,status)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
                 [(task_id, index, report["round"], report["start"], report["end"],
