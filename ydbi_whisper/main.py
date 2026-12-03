@@ -146,6 +146,26 @@ def _vocals_input_for(row: dict, session: Path) -> Path:
 
 
 def handle(row: dict) -> dict[str, Any]:
+    if row.get('task_type') != 'podcast':
+        return _handle(row)
+    from . import storage
+
+    with db.connect() as connection:
+        cursor = connection.cursor()
+        cursor.execute("""SELECT 1 FROM distributor_task_route_nodes
+            WHERE task_id=%s AND task_type='podcast' AND stage_name='publisher'
+              AND sub_stage='source_planning'""", (row["task_id"],))
+        source_podcast = cursor.fetchone() is not None
+    if not source_podcast:
+        return _handle(row)
+    token = storage._write_bucket.set('podcast')
+    try:
+        return _handle(row)
+    finally:
+        storage._write_bucket.reset(token)
+
+
+def _handle(row: dict) -> dict[str, Any]:
     # 当前 whisper 阶段处理的任务 ID
     task_id = row["task_id"]
     sub_stage = str(row.get("sub_stage") or "main")

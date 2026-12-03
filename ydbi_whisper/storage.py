@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 from dataclasses import dataclass
+from contextvars import ContextVar
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -17,6 +18,8 @@ from .config import (
     MINIO_FULL_BASE_URL,
 )
 
+
+_write_bucket = ContextVar("write_bucket", default=MINIO_BUCKET)
 
 @dataclass(frozen=True)
 class ObjectRef:
@@ -45,7 +48,7 @@ def parse_object_ref(ref: str) -> ObjectRef | None:
     endpoint = urlparse(MINIO_ENDPOINT)
     if parsed.scheme == endpoint.scheme and parsed.netloc == endpoint.netloc:
         bucket, separator, object_name = parsed.path.lstrip("/").partition("/")
-        if separator and bucket in {MINIO_BUCKET, "newyouth", "youbi-assets"} and object_name:
+        if separator and bucket in {MINIO_BUCKET, "newyouth", "youbi-assets", "podcast"} and object_name:
             return ObjectRef(bucket, object_name)
 
     return None
@@ -76,10 +79,11 @@ def download(ref: str | Path, destination: Path) -> Path:
 
 
 def upload(source: Path, object_name: str, content_type: str = "application/octet-stream") -> str:
+    bucket = _write_bucket.get()
     if not source.exists() or source.stat().st_size == 0:
         raise FileNotFoundError(f"output does not exist or is empty: {source}")
     client = _minio_client()
-    if not client.bucket_exists(MINIO_BUCKET):
-        client.make_bucket(MINIO_BUCKET)
-    client.fput_object(MINIO_BUCKET, object_name, str(source), content_type=content_type)
-    return f"{MINIO_FULL_BASE_URL.rstrip('/')}/{MINIO_BUCKET}/{object_name.lstrip('/')}"
+    if not client.bucket_exists(bucket):
+        client.make_bucket(bucket)
+    client.fput_object(bucket, object_name, str(source), content_type=content_type)
+    return f"{MINIO_FULL_BASE_URL.rstrip('/')}/{bucket}/{object_name.lstrip('/')}"
