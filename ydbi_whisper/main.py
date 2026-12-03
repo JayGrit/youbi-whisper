@@ -68,7 +68,7 @@ def _truthy(value: object) -> bool:
     return bool(value)
 
 
-def _vocals_input_for(row: dict, session: Path) -> Path:
+def _vocals_input_for(row: dict, session: Path, *, podcast_audio_url: str = "") -> Path:
     # 从任务行中取出 task_id
     task_id = row["task_id"]
 
@@ -103,7 +103,10 @@ def _vocals_input_for(row: dict, session: Path) -> Path:
     )
     input_url = audio_vocals_url
     input_label = "vocals"
-    if source_transcription and task_type == "aishorts_preview":
+    if podcast_audio_url:
+        input_url = podcast_audio_url
+        input_label = "NotebookLM dialogue audio"
+    elif source_transcription and task_type == "aishorts_preview":
         input_url = str(row.get("video_source_url") or "").strip()
         input_label = "source video"
     elif source_transcription and not source_transcription_with_vocals:
@@ -160,12 +163,12 @@ def handle(row: dict) -> dict[str, Any]:
         return _handle(row)
     token = storage._write_bucket.set('podcast')
     try:
-        return _handle(row)
+        return _handle(row, source_podcast=True)
     finally:
         storage._write_bucket.reset(token)
 
 
-def _handle(row: dict) -> dict[str, Any]:
+def _handle(row: dict, *, source_podcast: bool = False) -> dict[str, Any]:
     # 当前 whisper 阶段处理的任务 ID
     task_id = row["task_id"]
     sub_stage = str(row.get("sub_stage") or "main")
@@ -188,7 +191,14 @@ def _handle(row: dict) -> dict[str, Any]:
 
     try:
         # 下载或准备当前任务的人声音频文件
-        vocals = _vocals_input_for(row, session)
+        podcast_dialogue = source_podcast and sub_stage in DIALOGUE_SUB_STAGES
+        podcast_audio_url = db.get_podcast_audio_url(task_id) if podcast_dialogue else ""
+        if podcast_dialogue and not podcast_audio_url:
+            raise FileNotFoundError(f"NotebookLM dialogue audio is missing for task: {task_id}")
+        vocals = (
+            _vocals_input_for(row, session, podcast_audio_url=podcast_audio_url)
+            if podcast_dialogue else _vocals_input_for(row, session)
+        )
 
         # 从数据库中读取任务信息，获取原始语言等配置
         task = db.get_task(task_id)
@@ -208,6 +218,9 @@ def _handle(row: dict) -> dict[str, Any]:
                 source_name = "ppt_alignment"
             else:
                 source_name = "dubbing_alignment" if dubbing_alignment else "narration"
+        elif podcast_dialogue:
+            asr_language = "en"
+            source_name = "notebooklm_dialogue"
         elif preview_source:
             asr_language = "en"
             source_name = "aishorts_preview"
@@ -218,7 +231,7 @@ def _handle(row: dict) -> dict[str, Any]:
             if not asr_language:
                 raise ValueError(f"source_language is missing for task: {task_id}")
             source_name = "configured_source_language"
-        input_audio_url = str(
+        input_audio_url = podcast_audio_url or str(
             (row.get("audio_vocals_url") if source_transcription and (_truthy(row.get("has_background_audio")) or (task_type == "podcast_test" and row.get("has_background_audio") is None)) else None)
             or (row.get("video_source_url") if preview_source else None)
             or (row.get("audio_source_url") if source_transcription else None)

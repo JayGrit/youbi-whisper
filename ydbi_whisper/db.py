@@ -796,6 +796,18 @@ def list_ppt_alignment_segments(task_id: str) -> list[dict[str, Any]]:
         return rows
 
 
+def get_podcast_audio_url(task_id: str) -> str:
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT storage_url FROM product_podcast_document_asset
+                   WHERE task_id = %s AND asset_type = 'podcast_audio'""",
+                (task_id,),
+            )
+            row = cur.fetchone()
+    return str(row[0] or "").strip() if row else ""
+
+
 def get_ppt_dialogue_audio_url(task_id: str) -> str:
     with connect() as conn:
         cur = _dict_cursor(conn)
