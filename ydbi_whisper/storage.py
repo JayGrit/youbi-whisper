@@ -45,7 +45,7 @@ def parse_object_ref(ref: str) -> ObjectRef | None:
     endpoint = urlparse(MINIO_ENDPOINT)
     if parsed.scheme == endpoint.scheme and parsed.netloc == endpoint.netloc:
         bucket, separator, object_name = parsed.path.lstrip("/").partition("/")
-        if separator and bucket in {MINIO_BUCKET, "newyouth"} and object_name:
+        if separator and bucket in {MINIO_BUCKET, "newyouth", "youbi-assets"} and object_name:
             return ObjectRef(bucket, object_name)
 
     return None
